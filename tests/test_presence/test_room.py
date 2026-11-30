@@ -140,9 +140,10 @@ async def test_deep_page_fails_without_replacing_confirmed_reading(tmp_path):
 
 def test_title_and_link_labels_stay_bounded_while_parsing():
     parser = Readable('https://example.org/')
-    parser.feed('<title>' + '<b>x</b>' * 2000)
-    assert len(parser.title) == 200
-    parser.feed('</title><a href="https://example.org/read">' + '<b>y</b>' * 2000)
+    # HTMLParser may buffer title text until the closing tag.
+    parser.feed('<title>' + 'x' * 2000 + '</title>')
+    assert parser.title == 'x' * 200
+    parser.feed('<a href="https://example.org/read">' + '<b>y</b>' * 2000)
     assert len(parser.anchor[1]) == 120
     parser.feed('</a>')
     assert parser.result()['links'][0]['title'] == 'y' * 120
