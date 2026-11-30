@@ -13,6 +13,7 @@ import structlog
 
 from replicants.entity import Entity, TurnContext
 from replicants.desktop import decision
+from replicants.desktop.lookups import LOOKUPS, LOOKUP_SENSE, LOOKUP_TOOLS
 from replicants.desktop.room import ROOM_TOOLS, ROOM_REQUIRED, ROOM_SENSE
 from replicants.inference.types import ChatCompletionResult, ToolCallSpec
 from replicants.inference.acceptance import EvidenceQuoteAcceptance
@@ -53,7 +54,7 @@ Your life context reports what acting on this kind of want has actually brought 
 kind of situation: expected relief from -1 to 1, how many times you lived it, and how familiar it has
 become. These are learned numbers that summarize outcomes, not memories of particular moments.
 It is your own history, not an instruction. Untried actions have no history yet.
-"""
+""" + '\n' + LOOKUP_SENSE
 
 _STRING = {'type': 'string'}
 BODY_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
@@ -80,6 +81,7 @@ CALL_HINTS = {
     'point_without_x': 'A point target needs an "x" argument.',
 }
 BODY_TOOLS.update(ROOM_TOOLS)
+BODY_TOOLS.update(LOOKUP_TOOLS)
 
 
 def tool_call_error(call, body_tools: dict, registry) -> str | None:
@@ -100,6 +102,8 @@ def tool_call_error(call, body_tools: dict, registry) -> str | None:
         for key, spec in parameters.get('properties', {}).items():
             if key in raw and not decision._valid_arg(spec, raw[key]): return f'invalid_argument:{key}'
         return None
+    if call.name in LOOKUPS:
+        return decision.lookup_argument_error(call.name, call.arguments)
     properties = body_tools[call.name][1]
     raw = call.arguments if isinstance(call.arguments, dict) else {}
     call.arguments = args = {k: v for k, v in raw.items() if k in properties and decision._valid_arg(properties[k], v)}
@@ -179,9 +183,11 @@ class DesktopEntity(Entity):
                         context.state['_messages_sent'] = context.state.get('_messages_sent', 0) + 1
                     return json.dumps({'ok': result.get('status') == 'completed', **result})
                 return body_action
+            required = list(LOOKUPS[name].required) if name in LOOKUPS else ROOM_REQUIRED.get(
+                name, ['text'] if name == 'say' else ['glyph'] if name == 'emote' else [])
             self.tools.register_fn(name, description, bind(name), parameters_schema={
                 'type': 'object', 'properties': properties, 'additionalProperties': False,
-                'required': ROOM_REQUIRED.get(name, ['text'] if name == 'say' else ['glyph'] if name == 'emote' else []),
+                'required': required,
             })
 
     async def _ensure_presence_tools(self):
@@ -201,9 +207,10 @@ class DesktopEntity(Entity):
         tc.sys_prompt = DESKTOP_IDENTITY + (f'\nYour name is {identity}.\n' if identity else '\nYou have not been named yet.\n')
         tc.sys_prompt += '\n' + ROOM_SENSE
         room = getattr(self.desktop, 'room', None)
-        if room:
+        broker = getattr(self.desktop, 'lookup_room', room)
+        if broker:
             import uuid
-            room.begin(tc.tool_state.setdefault('_room_turn', uuid.uuid4().hex))
+            broker.begin(tc.tool_state.setdefault('_room_turn', uuid.uuid4().hex))
         tc.context_preamble = json.dumps({
             'body': self.tonic.bars.snapshot_pct(),
             'affects': self.tonic._current_affects,
@@ -234,6 +241,7 @@ class DesktopEntity(Entity):
                 'body_seconds_since_first_breath': max(0, clock.now() - born) if born is not None else None,
                 'sleep_pressure': round(loop.vigilance.S, 3), 'stage': loop.development.stage,
                 'nights_lived': loop.development.nights,
+                'lookups': list(LOOKUPS),
                 'what_acting_on_this_want_has_brought_before': lived}
 
     async def _ensure_context_budget(self, tc):
@@ -429,16 +437,29 @@ class DesktopEntity(Entity):
     async def _commit_turn(self, tc):
         # A reading is an attributed lived event. The article's claims remain source data.
         for result in tc.tool_state.get('_desktop_actions', []):
-            if result.get('name') not in {'open_page', 'follow_link', 'scroll'} or result.get('status') != 'completed':
+            action = result.get('name')
+            if result.get('status') != 'completed':
                 continue
             evidence = result.get('evidence', {})
-            if not evidence.get('page_text'): continue
+            if action in LOOKUPS and evidence.get('content'):
+                summary = f"Looked up {action.replace('_', ' ')} ({evidence['source']})."
+                if evidence['source'] not in {'journal', 'episodic_memory'}:
+                    summary += ' ' + evidence['content'][:300]
+                context = {'source': evidence['source'], 'source_urls': evidence['urls'],
+                           'untrusted_lookup_data': evidence['content']}
+                tag = 'body_lookup'
+            elif action in {'open_page', 'follow_link', 'scroll'} and evidence.get('page_text'):
+                summary = f"Read in my Room: {evidence.get('title', '')}. {evidence['page_text'][:300]}"
+                context = {'source_url': evidence.get('url'), 'untrusted_page_text': evidence['page_text']}
+                tag = 'room_reading'
+            else:
+                continue
             emo = self._derive_emotional_state()
             await self.episodic.create_from_interaction(tc.db, self.client,
-                summary=f"Read in my Room: {evidence.get('title', '')}. {evidence['page_text'][:300]}",
+                summary=summary,
                 participants=[], imprint=emo.primary, imprint_i=emo.intensity, significance=.5,
-                raw_context=json.dumps({'source_url': evidence.get('url'), 'untrusted_page_text': evidence['page_text']}, ensure_ascii=False),
-                self_reflection='', tags=['room_reading', 'source_attributed'])
+                raw_context=json.dumps(context, ensure_ascii=False),
+                self_reflection='', tags=[tag, 'source_attributed'])
         await super()._commit_turn(tc)
 
     async def _somatic_appraise_interaction(self, tc):

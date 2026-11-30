@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
+from replicants.desktop.room_pdf import extract_pdf, MAX_REQUEST_BYTES
 
 WIDTH, HEIGHT, MARGIN, LINE = 640, 420, 24, 25
 
@@ -40,6 +41,8 @@ class TextBrowser:
 
     def request(self, request):
         op = request.get('op')
+        if op == 'pdf':
+            return extract_pdf(request)
         if op in {'blank', 'show'}:
             page = request.get('page') or {'title': 'Room', 'text': 'A place to read.', 'links': []}
             text = str(page.get('title', 'Room'))[:200] + '\n\n' + str(page.get('text', ''))[:12000]
@@ -65,14 +68,16 @@ class TextBrowser:
 
 def main():
     browser = TextBrowser()
-    while line := sys.stdin.buffer.readline(262145):
+    while line := sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1):
         try:
-            if len(line) > 262144 or not line.endswith(b'\n'):
+            if len(line) > MAX_REQUEST_BYTES or not line.endswith(b'\n'):
                 break
             request = json.loads(line)
             if not isinstance(request, dict): raise ValueError('invalid_reader_message')
+            if request.get('op') != 'pdf' and len(line) > 262144:
+                raise ValueError('invalid_reader_message')
             response = browser.request(request)
-        except (ValueError, TypeError, KeyError, OSError):
+        except (ValueError, TypeError, KeyError, OSError, RuntimeError):
             response = {'ok': False, 'error': 'reader_operation_failed'}
         print(json.dumps(response), flush=True)
 

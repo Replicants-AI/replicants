@@ -11,6 +11,7 @@ import json
 import math
 import re
 from replicants.desktop.room import ROOM_REQUIRED
+from replicants.desktop.lookups import LOOKUPS
 
 REST = 'rest'
 SPEECH_LIMIT = 240
@@ -91,6 +92,33 @@ def _valid_arg(spec: dict, value) -> bool:
     return False
 
 
+def lookup_argument_error(action: str, raw) -> str | None:
+    lookup = LOOKUPS[action]
+    if not isinstance(raw, dict):
+        return 'invalid_arguments'
+    for key in lookup.required:
+        value = raw.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return f'{action}_without_{key}'
+    for key, value in raw.items():
+        spec = lookup.properties.get(key)
+        if spec is None:
+            return f'invalid_argument:{str(key)[:40]}'
+        if spec['type'] == 'integer':
+            valid = type(value) is int and spec['minimum'] <= value <= spec['maximum']
+        elif spec['type'] == 'boolean':
+            valid = type(value) is bool
+        else:
+            valid = isinstance(value, str) and _valid_arg(spec, value)
+            if valid and 'maxLength' in spec:
+                valid = len(value) <= spec['maxLength']
+            if valid and 'pattern' in spec:
+                valid = re.search(spec['pattern'], value) is not None
+        if not valid:
+            return f'invalid_argument:{key}'
+    return None
+
+
 def parse(text: str, body_tools: dict) -> Decision:
     value = _first_object(text)
     if value is None:
@@ -98,6 +126,13 @@ def parse(text: str, body_tools: dict) -> Decision:
     action = value.get('action')
     if not isinstance(action, str) or (action != REST and action not in body_tools):
         return Decision(REST, valid=False, error=f'unknown_action:{str(action)[:40]}')
+    if action in LOOKUPS:
+        args = value.get('args', {})
+        error = lookup_argument_error(action, args)
+        if error:
+            return Decision(REST, valid=False, error=error)
+        say = value.get('say') if isinstance(value.get('say'), str) else ''
+        return Decision(action, args, clip_speech(say))
     raw = value.get('args') if isinstance(value.get('args'), dict) else {}
     properties = body_tools[action][1] if action in body_tools else {}
     args = {k: v for k, v in raw.items() if k in properties and _valid_arg(properties[k], v)}

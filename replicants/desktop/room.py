@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections import deque
 from html.parser import HTMLParser
 import ipaddress
@@ -15,6 +16,8 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit
 import aiohttp
 
 from replicants.desktop.protocol import private_write
+from replicants.presence.tools.public_read import public_read
+from replicants.presence.tools.runtime import ToolRuntimeContext, reset_tool_runtime, set_tool_runtime
 
 ROOM_TOOLS = {
     'search': ('Search the public encyclopedia in your Room. Returns titles and URLs.', {'query': {'type': 'string'}}),
@@ -191,6 +194,33 @@ class ReaderProcess:
                     await process.wait()
 
 
+class LookupRead:
+    """Itinerary and limits for one body lookup through the Room broker."""
+    def __init__(self, room):
+        self.room = room
+        self.urls = []
+        self.error = ''
+
+    async def get(self, url, kind):
+        try:
+            url = checked_url(url)
+            self.room._debit()
+            resolved, data = await self.room._fetch_content(url, kind)
+        except RoomError as exc:
+            self.error = str(exc)
+            raise
+        self.urls.append(resolved)
+        return data
+
+    async def pdf(self, url, pages):
+        if self.room.reader is None:
+            raise RoomError('room_reader_unavailable')
+        payload = await self.get(url, 'pdf')
+        result = await self.room.reader.request({'op': 'pdf', 'pages': pages,
+                                                 'bytes': base64.b64encode(payload).decode('ascii')})
+        return {'pages': result['pages'], 'text': result['text']}
+
+
 class Room:
     def __init__(self, directory: Path, reader, *, fetch=None, clock=time.time, notify=None):
         self.directory, self.reader, self.clock = directory, reader, clock
@@ -225,6 +255,10 @@ class Room:
         private_write(self.directory / 'allowance.json', {'requests': list(self.visits)})
 
     async def _fetch(self, url, *, json_response=False):
+        resolved, body = await self._fetch_content(url, 'json' if json_response else 'html')
+        return body if json_response else (resolved, body)
+
+    async def _fetch_content(self, url, kind):
         connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
         async with aiohttp.ClientSession(connector=connector, cookie_jar=aiohttp.DummyCookieJar(),
                 trust_env=False, timeout=aiohttp.ClientTimeout(total=15),
@@ -237,16 +271,22 @@ class Room:
                         url = checked_url(urljoin(url, response.headers.get('Location', '')))
                         continue
                     response.raise_for_status()
-                    content_type = response.headers.get('Content-Type', '').lower()
-                    if not (('json' in content_type) if json_response else ('text/html' in content_type)):
+                    content_type = response.content_type.lower()
+                    media_types = {'json': {'application/json'}, 'html': {'text/html', 'application/xhtml+xml'},
+                                   'xml': {'application/xml', 'text/xml', 'application/rss+xml', 'application/atom+xml'},
+                                   'pdf': {'application/pdf'}}
+                    if content_type not in media_types[kind] and not (kind == 'json' and content_type.endswith('+json')):
                         raise RoomError('host_content_type_rule')
                     chunks, size = [], 0
                     async for chunk in response.content.iter_chunked(8192):
                         size += len(chunk)
                         if size > 1_000_000: raise RoomError('host_page_size_rule')
                         chunks.append(chunk)
-                    body = b''.join(chunks).decode(response.charset or 'utf-8', errors='replace')
-                    return json.loads(body) if json_response else (url, body)
+                    body = b''.join(chunks)
+                    if kind == 'pdf':
+                        return url, body
+                    text = body.decode(response.charset or 'utf-8', errors='replace')
+                    return url, json.loads(text) if kind == 'json' else text
             raise RoomError('host_redirect_limit')
 
     def _log(self, data):
@@ -290,6 +330,38 @@ class Room:
         result = {'act_id': act_id, 'name': 'close_page', 'status': 'completed',
                   'detail': 'room_closed', 'evidence': self.perception()}
         self._log({'kind': 'action', 'initiator': initiator, 'name': 'close_page', 'receipt': result})
+        return result
+
+    async def lookup(self, name, args, *, act_id, entity, inp):
+        from replicants.desktop.lookups import LOOKUPS
+
+        lookup = LOOKUPS[name]
+        result = {'act_id': act_id, 'name': name, 'status': 'failed'}
+        async with self.lock:
+            broker = LookupRead(self)
+            transport = public_read.set(broker if lookup.source == 'public_web' else None)
+            runtime = set_tool_runtime(ToolRuntimeContext(entity=entity, inp=inp))
+            try:
+                raw = await lookup.run(**args)
+                data = json.loads(raw) if raw.startswith(('{', '[')) else raw
+                if isinstance(data, dict) and (data.get('error') or data.get('ok') is False):
+                    result['detail'] = broker.error or 'lookup_unavailable'
+                else:
+                    text = raw[:4000]
+                    result.update(status='completed', detail='lookup_observed', evidence={
+                        'source': lookup.source, 'urls': list(broker.urls), 'content': text,
+                        'provenance': 'attributed lookup data', 'truncated': len(raw) > len(text)})
+            except RoomError as exc:
+                result['detail'] = str(exc)
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, LookupError, OSError, TypeError,
+                    AttributeError, SyntaxError, RecursionError):
+                result['detail'] = broker.error or 'lookup_unavailable'
+            finally:
+                reset_tool_runtime(runtime)
+                public_read.reset(transport)
+                self._log({'kind': 'lookup', 'initiator': 'being', 'name': name, 'act_id': act_id,
+                           'status': result['status'], 'detail': result.get('detail', ''),
+                           'source': lookup.source, 'urls': broker.urls})
         return result
 
     async def perform(self, name, args, *, act_id, initiator='being'):

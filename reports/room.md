@@ -43,6 +43,12 @@ External text enters prompts as `room_page_data`, with its URL and untrusted-sou
 
 Completed readings can create source-attributed episodes. Appraisal determines the body's response. Room actions use the same want/outcome path and sleep replay as other completed body actions. A reading episode records what the being read; the source's statements retain their attribution.
 
+The being can also ask for weather, the current time, news, Wikipedia, public YouTube videos and captions, Reddit, cryptocurrency quotes and public PDFs. It can read and write its own journal and look up conversations in episodic memory. The journal and memories travel in the life file.
+
+Network lookups use the same broker and share the six-attempt turn and forty-attempt real-hour allowances with page navigation. Each network request uses public HTTPS. Clock, journal and memory actions use the body action allowance. The Room log links each lookup receipt to its verified sources and status. Lookup text enters decisions and memory with its source attribution.
+
+The offline reader extracts PDF text from the bytes supplied by the broker. The broker admits up to one megabyte and the reader processes up to twenty pages. Build the Linux reader image from the repository root with `docker build -f scripts/room/Dockerfile -t replicants-room .`.
+
 Unavailable Room actions are excluded from the wake gate's expected-relief candidates while the window is closed.
 
 ## Inborn appearance

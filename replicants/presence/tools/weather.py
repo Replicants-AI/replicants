@@ -8,6 +8,7 @@ from urllib.parse import quote
 import aiohttp
 
 from replicants.presence.tools.registry import tool
+from replicants.presence.tools.public_read import public_read
 
 
 @tool(
@@ -20,14 +21,18 @@ async def get_weather(location: str) -> str:
         return json.dumps({"error": "empty location"})
     url = f"https://wttr.in/{quote(loc)}?format=j1"
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=15),
-            headers={"User-Agent": "ReplicantsBot/0.1"},
-        ) as s:
-            async with s.get(url) as r:
-                if r.status >= 400:
-                    return json.dumps({"error": f"http {r.status}", "location": loc})
-                data = await r.json()
+        broker = public_read.get()
+        if broker:
+            data = await broker.get(url, 'json')
+        else:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=15),
+                headers={"User-Agent": "ReplicantsBot/0.1"},
+            ) as s:
+                async with s.get(url) as r:
+                    if r.status >= 400:
+                        return json.dumps({"error": f"http {r.status}", "location": loc})
+                    data = await r.json()
         cur = ((data.get("current_condition") or [{}])[0] if isinstance(data, dict) else {}) or {}
         desc = ""
         weather_desc = cur.get("weatherDesc") or []

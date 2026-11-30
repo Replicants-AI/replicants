@@ -10,11 +10,18 @@ from urllib.parse import urlparse
 import aiohttp
 
 from replicants.presence.tools.registry import tool
+from replicants.presence.tools.public_read import public_read
 
 _UA = "ReplicantsBot/0.1 (+https://pypi.org/project/replicants/)"
 
 
 async def _fetch_json_with_retry(url: str, retries: int = 2) -> tuple[Any, str | None]:
+    broker = public_read.get()
+    if broker:
+        host = urlparse(url).hostname or ''
+        if host != 'reddit.com' and not host.endswith('.reddit.com'):
+            return None, 'invalid Reddit URL'
+        return await broker.get(url, 'json'), None
     err: str | None = None
     for i in range(retries + 1):
         try:

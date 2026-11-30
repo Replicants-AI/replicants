@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 import aiohttp
+from replicants.presence.tools.public_read import public_read
 
 from replicants.presence.tools.registry import tool
 
@@ -92,13 +93,18 @@ def _coingecko_id_for_query(q: str) -> str | None:
 
 async def _coingecko_price(cg_id: str) -> dict[str, Any] | None:
     url = f"{_COINGECKO}/simple/price?ids={quote(cg_id)}&vs_currencies=usd&include_24hr_change=true"
-    async with aiohttp.ClientSession(timeout=_TIMEOUT, headers=_HEADERS) as session:
-        async with session.get(url) as resp:
-            if resp.status == 429:
-                return None
-            if resp.status >= 400:
-                return None
-            data = await resp.json()
+    broker = public_read.get()
+    if broker:
+        try:
+            data = await broker.get(url, 'json')
+        except aiohttp.ClientResponseError:
+            return None
+    else:
+        async with aiohttp.ClientSession(timeout=_TIMEOUT, headers=_HEADERS) as session:
+            async with session.get(url) as resp:
+                if resp.status >= 400:
+                    return None
+                data = await resp.json()
     row = data.get(cg_id)
     if not row or "usd" not in row:
         return None
@@ -188,6 +194,9 @@ def _format_pair(pair: dict[str, Any]) -> dict[str, Any]:
 
 async def _dex_search(query: str) -> list[dict[str, Any]]:
     url = f"{_DEX_BASE}/latest/dex/search?q={quote(query)}"
+    broker = public_read.get()
+    if broker:
+        return (await broker.get(url, 'json')).get('pairs') or []
     async with aiohttp.ClientSession(timeout=_TIMEOUT, headers=_HEADERS) as session:
         async with session.get(url) as resp:
             if resp.status >= 400:

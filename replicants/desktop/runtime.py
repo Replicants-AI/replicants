@@ -19,11 +19,12 @@ from urllib.parse import urlparse
 from replicants.config import EntityConfig, entity_from_dict, load_entity_config, load_harness_config
 from replicants.desktop.entity import BODY_TOOLS, DesktopEntity
 from replicants.desktop.inference import SUBCONSCIOUS
-from replicants.desktop.decision import clip_speech
+from replicants.desktop.decision import clip_speech, lookup_argument_error
 from replicants.desktop.life_loop import ASLEEP, WANT_DRIVE, LifeLoop, context as _context
 from replicants.desktop.protocol import private_write
 from replicants.desktop.metabolism import Metabolism
 from replicants.desktop.conversation import Conversation
+from replicants.desktop.lookups import LOOKUPS
 from replicants.desktop.room import Room, ReaderProcess, ROOM_TOOLS, ROOM_SENSE
 from replicants.desktop import settings
 from replicants.desktop.substrate import ComputeLedger, MeteredClient, Substrate
@@ -140,6 +141,7 @@ class DesktopRuntime:
         reader = ReaderProcess(json.loads(room_command)) if room_command else packaged_reader()
         self.room = Room(self._runtime_path.parent / 'room', reader,
                          notify=lambda view: self.platform.publish('room', view)) if reader else None
+        self.lookup_room = self.room or Room(self._runtime_path.parent / 'room', None)
         if entity.noise_seeder is not None:
             # With a Room, the subconscious can be drawn toward the open web.
             entity.noise_seeder._web_tools_enabled = self.room is not None
@@ -491,6 +493,15 @@ class DesktopRuntime:
             result = (await self.room.perform(name, args, act_id=uuid.uuid4().hex) if self.room else
                       {'name': name, 'status': 'failed', 'detail': 'room_unavailable'})
             if self.room: await self.platform.publish('room', self.room.view())
+        elif name in LOOKUPS:
+            act_id = uuid.uuid4().hex
+            error = lookup_argument_error(name, args)
+            if error:
+                result = {'act_id': act_id, 'name': name, 'status': 'failed', 'detail': error}
+            else:
+                result = await self.lookup_room.lookup(name, args, act_id=act_id, entity=self.entity, inp=inp)
+            if name == 'write_journal' and result['status'] == 'completed':
+                await self.conversation_checkpoint()
         else:
             result = await self.platform.action(name, args)
         if result['status'] == 'completed' and name == 'say':
@@ -500,8 +511,12 @@ class DesktopRuntime:
             await self.conversation_checkpoint()
             await self.platform.publish('conversation', self.conversation.snapshot())
         if result['status'] == 'completed' and name == 'emote': result['expression'] = str(args.get('glyph', ''))[:40]
-        self.action_history.append({'at': time.time(), 'source': inp.platform, **result})
-        self.entity.tonic.emit({'type': 'desktop_action', **result})
+        recorded = result
+        evidence = result.get('evidence', {})
+        if evidence.get('source') in {'journal', 'episodic_memory'}:
+            recorded = {**result, 'evidence': {key: value for key, value in evidence.items() if key != 'content'}}
+        self.action_history.append({'at': time.time(), 'source': inp.platform, **recorded})
+        self.entity.tonic.emit({'type': 'desktop_action', **recorded})
         if result['status'] == 'completed':
             if name == 'sleep': await self.request_sleep('self')
             desire_id = inp.metadata.get('soma_desire_id')
@@ -532,7 +547,8 @@ class DesktopRuntime:
             self.entity.client, self.entity.config.cognition.reflex_model or self.entity.config.cognition.deliberate_model,
             input_text=input_text, reply_text=observed, person_name='the person here' if person else 'self',
             person_id=PERSON if person else '', desire_id=desire_id,
-            outcome_context=observed[:1600] + '\n' + context + '\nOnly the listed results happened. ' + guidance,
+            outcome_context=('Receipt content describes its attributed sources. Appraise the experience of receiving it.\n'
+                             + observed[:1600] + '\n' + context + '\nOnly the listed results happened. ' + guidance),
             num_ctx=self.entity.config.effective_ollama_num_ctx())
         self._learn(desire_id, want, results)
         await self.publish_state()

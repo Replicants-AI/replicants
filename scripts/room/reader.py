@@ -6,6 +6,7 @@ import json
 import sys
 
 from playwright.async_api import async_playwright
+from room_pdf import extract_pdf, MAX_REQUEST_BYTES
 
 
 async def main():
@@ -16,9 +17,16 @@ async def main():
         page = context.pages[0]
         async def block(route): await route.abort()
         await context.route('**/*', block)
-        while line := await asyncio.to_thread(sys.stdin.readline):
+        while line := await asyncio.to_thread(sys.stdin.readline, MAX_REQUEST_BYTES + 1):
             try:
+                if len(line) > MAX_REQUEST_BYTES or not line.endswith('\n'):
+                    break
                 request = json.loads(line)
+                if request.get('op') == 'pdf':
+                    print(json.dumps(extract_pdf(request)), flush=True)
+                    continue
+                if len(line) > 262144:
+                    raise ValueError('invalid_reader_message')
                 if request['op'] in {'blank', 'show'}:
                     content = request.get('page') or {'title': 'Room', 'text': 'A place to read.', 'links': []}
                     title = html.escape(str(content['title'])[:200])
