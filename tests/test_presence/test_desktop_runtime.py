@@ -353,7 +353,7 @@ async def test_a_being_lets_an_urge_pass_alone_and_acts_on_it_with_the_person(ru
                          f'alone/{runtime.life_context().split("/")[1]}', runtime.clock.now())
         loop.vigilance.request_sleep('self', 0, 0, 23); loop.sleep_work(); loop.vigilance.state = 'awake'
     alone = f'alone/{runtime.life_context().split("/")[1]}'
-    for action in ('sit', 'look_at', 'emote', 'walk_to', 'inspect_window'):
+    for action in set(runtime.available_want_actions()) - {'wave', 'approach_cursor', 'say'}:
         for ctx in ('*', alone):    # tried alone already, and none of these ever eased the want
             loop.expectations.values[f'reach_out|{action}|{ctx}'] = {'q': -.1, 'n': 40}
     bars = runtime.entity.tonic.bars
