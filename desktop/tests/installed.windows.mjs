@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -121,6 +121,9 @@ try {
   assert.equal(executableNames.length, 1, `Expected one installed app, found ${executableNames.join(', ')}`);
   const executable = join(install, executableNames[0]);
   report.checks.push('silent install');
+  const releases = 'https://github.com/Replicants-AI/replicants/releases';
+  assert((await readFile(executable)).includes(Buffer.from(releases)), 'The installed app must link to its public releases');
+  report.release_url = releases;
   await checkReader();
   report.checks.push('installed AppContainer reader rendered fixture text');
 
