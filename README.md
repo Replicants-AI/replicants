@@ -117,7 +117,7 @@ Once it's installed, open Replicants and choose **Set up** on Home. The [beta gu
 
 <br>
 
-You need Python 3.12, Node 24, Rust 1.99.1 and the Visual Studio C++ build tools. In PowerShell:
+Install Python 3.12, Node 24, `rustup`, and the Visual Studio Build Tools with the **Desktop development with C++** workload. These commands select Rust 1.99.1. Run them in PowerShell from the repository root.
 
 ```powershell
 python -m venv .venv
