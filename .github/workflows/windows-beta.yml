@@ -14,6 +14,10 @@ on:
         description: Attach the installer from this successful run ID to its existing draft
         type: string
         default: ''
+      readme_only:
+        description: Run the README build-from-source instructions on a clean runner
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -21,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   package:
-    if: ${{ !inputs.python_only && inputs.draft_source_run == '' }}
+    if: ${{ !inputs.python_only && inputs.draft_source_run == '' && !inputs.readme_only }}
     runs-on: windows-latest
     timeout-minutes: 75
     env:
@@ -233,8 +237,36 @@ jobs:
           gh release upload $tag -R $env:GITHUB_REPOSITORY $installer.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output "$($installer.Name) SHA-256 $hash"
+  readme-build:
+    if: ${{ inputs.readme_only && inputs.draft_source_run == '' }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - name: Follow the README from a clean checkout
+        shell: pwsh
+        run: |
+          $readme = Get-Content -Raw -LiteralPath README.md
+          $block = [regex]::Match($readme, '(?ms)^<summary><b>build from source</b>[^\r\n]*\r?\n.*?^```powershell\r?\n(.*?)^```[ \t]*\r?$')
+          if (-not $block.Success) { throw 'Could not find the README Windows build instructions.' }
+          $PSNativeCommandUseErrorActionPreference = $true
+          & ([scriptblock]::Create($block.Groups[1].Value))
+          $installers = @(Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE 'desktop/src-tauri/target/release/bundle/nsis/*-setup.exe'))
+          if ($installers.Count -ne 1) { throw 'The README build must create one Windows installer.' }
+          $installers | Get-FileHash -Algorithm SHA256
   python-regression:
-    if: ${{ inputs.python_only && inputs.draft_source_run == '' }}
+    if: ${{ inputs.python_only && inputs.draft_source_run == '' && !inputs.readme_only }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
