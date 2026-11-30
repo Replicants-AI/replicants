@@ -117,6 +117,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             desktop/src-tauri/target
+      - name: Installed Windows app acceptance
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($installers.Count -ne 1) { throw 'Expected one Windows installer.' }
+          node desktop/tests/installed.windows.mjs $installers[0].FullName (Resolve-Path .venv/Scripts/python.exe).Path
+          exit $LASTEXITCODE
       - name: Record provenance
         if: always()
         shell: pwsh
