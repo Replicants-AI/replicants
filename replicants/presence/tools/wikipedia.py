@@ -11,6 +11,7 @@ from urllib.parse import quote
 import aiohttp
 
 from replicants.presence.tools.registry import tool
+from replicants.presence.tools.public_read import public_read
 
 
 class _HTMLToText(HTMLParser):
@@ -57,6 +58,15 @@ def _html_to_text(raw_html: str, max_chars: int = 24000) -> str:
     return txt
 
 
+def _article(summary, title, html=None):
+    out = {'title': title, 'summary': summary.get('extract', ''),
+           'url': summary.get('content_urls', {}).get('desktop', {}).get('page', ''),
+           'type': summary.get('type', 'standard')}
+    if html is not None:
+        out['article_text'] = _html_to_text(html)
+    return json.dumps(out, ensure_ascii=False)
+
+
 @tool(
     name="read_wikipedia",
     description="Read a Wikipedia article in depth when you want to really understand a topic",
@@ -69,6 +79,15 @@ async def read_wikipedia(topic: str, full_article: bool = False) -> str:
     summary_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{enc}"
     headers = {"User-Agent": "ReplicantsBot/0.1 (+https://pypi.org/project/replicants/)"}
     try:
+        broker = public_read.get()
+        if broker:
+            summary = await broker.get(summary_url, 'json')
+            title = summary.get('title') or t
+            html = None
+            if full_article:
+                title_enc = quote(str(title).replace(' ', '_'), safe='')
+                html = await broker.get(f'https://en.wikipedia.org/api/rest_v1/page/html/{title_enc}', 'html')
+            return _article(summary, title, html)
         async with aiohttp.ClientSession(
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=25),
@@ -78,15 +97,7 @@ async def read_wikipedia(topic: str, full_article: bool = False) -> str:
                     return json.dumps({"error": f"http {r.status}", "topic": t})
                 summary = await r.json()
             if not full_article:
-                return json.dumps(
-                    {
-                        "title": summary.get("title", t),
-                        "summary": summary.get("extract", ""),
-                        "url": summary.get("content_urls", {}).get("desktop", {}).get("page", ""),
-                        "type": summary.get("type", "standard"),
-                    },
-                    ensure_ascii=False,
-                )
+                return _article(summary, summary.get('title', t))
             title = summary.get("title") or t
             title_enc = quote(str(title).replace(" ", "_"), safe="")
             html_url = f"https://en.wikipedia.org/api/rest_v1/page/html/{title_enc}"
@@ -101,16 +112,6 @@ async def read_wikipedia(topic: str, full_article: bool = False) -> str:
                         ensure_ascii=False,
                     )
                 html_text = await hr.text()
-            article_text = _html_to_text(html_text)
-            return json.dumps(
-                {
-                    "title": title,
-                    "summary": summary.get("extract", ""),
-                    "article_text": article_text,
-                    "url": summary.get("content_urls", {}).get("desktop", {}).get("page", ""),
-                    "type": summary.get("type", "standard"),
-                },
-                ensure_ascii=False,
-            )
+            return _article(summary, title, html_text)
     except Exception as e:
         return json.dumps({"error": str(e), "topic": t})

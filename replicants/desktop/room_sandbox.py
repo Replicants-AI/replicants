@@ -17,6 +17,7 @@ import threading
 import uuid
 
 from replicants.desktop.room import ReaderProcess, RoomError
+from replicants.desktop.room_pdf import MAX_REQUEST_BYTES
 
 
 class SecurityAttributes(c.Structure):
@@ -254,11 +255,13 @@ def run():
         os._exit(0)
     threading.Thread(target=watch_parent, daemon=True).start()
     try:
-        while line := sys.stdin.buffer.readline(262145):
-            if len(line) > 262144 or not line.endswith(b'\n'): break
+        while line := sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1):
+            if len(line) > MAX_REQUEST_BYTES or not line.endswith(b'\n'): break
             try:
                 payload = json.loads(line)
                 if not isinstance(payload, dict): raise ValueError('invalid_reader_message')
+                if payload.get('op') != 'pdf' and len(line) > 262144:
+                    raise ValueError('invalid_reader_message')
                 response = reader.exchange(payload)
             except (OSError, ValueError, subprocess.SubprocessError):
                 reader.stop()

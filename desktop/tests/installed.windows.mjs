@@ -94,17 +94,34 @@ async function send(chat, value) {
 
 async function checkReader() {
   const backend = join(install, 'backend', 'replicants-brain.exe');
+  const fixture = [
+    'import base64, io',
+    'from pypdf import PdfWriter',
+    'writer = PdfWriter()',
+    'writer.add_blank_page(width=100, height=100)',
+    'data = io.BytesIO()',
+    'writer.write(data)',
+    'print(base64.b64encode(data.getvalue()).decode())',
+  ].join('\n');
+  const { stdout } = await execute(resolve(python), ['-c', fixture], { timeout: 10_000 });
   const launcher = launch(backend, ['room-reader'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = createInterface({ input: launcher.child.stdout });
-  let line;
-  lines.once('line', value => { line = value; });
+  const replies = [];
+  lines.on('line', value => { replies.push(value); });
   launcher.child.stdin.on('error', () => {});
-  launcher.child.stdin.end(JSON.stringify({ op: 'show', page: { title: 'Room fixture', text: message } }) + '\n');
+  const requests = [
+    { op: 'show', page: { title: 'Room fixture', text: message } },
+    { op: 'pdf', bytes: stdout.trim(), pages: '1' },
+  ];
+  launcher.child.stdin.end(requests.map(request => JSON.stringify(request) + '\n').join(''));
   try {
-    const response = JSON.parse(await waitFor('the packaged reader response', () => line));
+    await waitFor('the packaged reader responses', () => replies.length === requests.length);
+    const [response, pdf] = replies.map(line => JSON.parse(line));
     assert.equal(response.ok, true);
     assert(response.page_text.includes(message));
     assert.equal(Buffer.from(response.image, 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(pdf.ok, true);
+    assert.deepEqual(pdf.pages, [1]);
     await waitFor('the packaged room launcher to exit', () => launcher.child.exitCode !== null);
     assert.equal(await launcher.done, 0);
   } finally {
@@ -126,6 +143,7 @@ try {
   report.release_url = releases;
   await checkReader();
   report.checks.push('installed AppContainer reader rendered fixture text');
+  report.checks.push('installed AppContainer reader extracted a PDF page');
 
   const fixture = launch(resolve(python), [resolve(import.meta.dirname, '../../scripts/beta_mock_ollama.py')]);
   const ollama = 'http://127.0.0.1:11435';

@@ -10,6 +10,7 @@ from replicants.presence.tools.execution_rpc import (
     local_body_host_permitted,
 )
 from replicants.presence.tools.registry import tool
+from replicants.presence.tools.public_read import public_read
 from replicants.presence.tools.runtime import require_tool_runtime
 
 
@@ -40,6 +41,9 @@ def _parse_pages(pages: str, page_count: int) -> list[int]:
     description="Read and extract text from a PDF file",
 )
 async def read_pdf(path: str, pages: str = "") -> str:
+    broker = public_read.get()
+    if broker:
+        return json.dumps(await broker.pdf(path, pages), ensure_ascii=False)
     ctx = require_tool_runtime()
     if not local_body_host_permitted(ctx.entity):
         return json.dumps({"error": local_tool_block_message(ctx.entity)})
