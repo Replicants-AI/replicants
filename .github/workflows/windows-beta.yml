@@ -6,6 +6,10 @@ on:
         description: Run the full Windows Python suite without rebuilding or installing
         type: boolean
         default: false
+      unsigned:
+        description: Build and verify an unsigned installer for a draft release
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -92,6 +96,7 @@ jobs:
           npm run tauri -- build -- --locked
           exit $LASTEXITCODE
       - name: Sign the installer when a certificate is configured
+        if: ${{ !inputs.unsigned }}
         shell: pwsh
         env:
           WINDOWS_SIGNING_CERT_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_BASE64 }}
@@ -108,6 +113,14 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Signing failed for $($_.Name)" }
             }
           } finally { Remove-Item -Force $pfx -ErrorAction SilentlyContinue }
+      - name: Verify the unsigned release installer
+        if: ${{ inputs.unsigned }}
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($installers.Count -ne 1) { throw 'Expected one Windows installer.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $installers[0].FullName
+          if ($signature.Status -ne 'NotSigned') { throw "Expected an unsigned installer, found $($signature.Status)." }
       - name: Preserve successful native compilation before product acceptance
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: steps.rust-cache.outputs.cache-hit != 'true'
