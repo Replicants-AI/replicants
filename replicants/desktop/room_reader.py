@@ -67,6 +67,10 @@ class TextBrowser:
 
 
 def main():
+    if sys.argv[1:] == ['--computer']:
+        from replicants.desktop.room_computer_worker import main as computer_main
+        computer_main()
+        return
     browser = TextBrowser()
     while line := sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1):
         try:

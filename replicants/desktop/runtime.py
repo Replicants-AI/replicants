@@ -26,6 +26,7 @@ from replicants.desktop.metabolism import Metabolism
 from replicants.desktop.conversation import Conversation
 from replicants.desktop.lookups import LOOKUPS
 from replicants.desktop.room import Room, ReaderProcess, ROOM_TOOLS, ROOM_SENSE
+from replicants.desktop.room_computer import RoomComputer, computer_transport
 from replicants.desktop import settings
 from replicants.desktop.substrate import ComputeLedger, MeteredClient, Substrate
 from replicants.memory.consolidation import ConsolidationJob
@@ -142,6 +143,7 @@ class DesktopRuntime:
         self.room = Room(self._runtime_path.parent / 'room', reader,
                          notify=lambda view: self.platform.publish('room', view)) if reader else None
         self.lookup_room = self.room or Room(self._runtime_path.parent / 'room', None)
+        self.room_computer = RoomComputer(self._runtime_path.with_name('room-computer.json'), computer_transport())
         if entity.noise_seeder is not None:
             # With a Room, the subconscious can be drawn toward the open web.
             entity.noise_seeder._web_tools_enabled = self.room is not None
@@ -276,6 +278,8 @@ class DesktopRuntime:
                 if episode.get('stage_after') and episode.get('stage_after') != episode.get('stage_before'):
                     self.record_life_event('stage', {'from': episode['stage_before'], 'to': episode['stage_after'],
                         'nights': self.life_loop.development.nights})
+            if kind == 'fell_asleep' and getattr(self, 'room_computer', None):
+                await self.room_computer.stop()
             if kind in {'woke', 'fell_asleep'}:
                 self.save_runtime()
         if events:
@@ -682,6 +686,8 @@ class DesktopRuntime:
             if self.platform.connected:
                 self._disconnected_at = None
             else:
+                if self._disconnected_at is None and getattr(self, 'room_computer', None):
+                    await self.room_computer.stop()
                 self._disconnected_at = self._disconnected_at or time.monotonic()
                 if os.environ.get('REPLICANTS_BETA') == '1' and time.monotonic() - self._disconnected_at >= 90:
                     self.health.update(status='stopping', error='The desktop disconnected. Saving this life.')
@@ -818,6 +824,9 @@ class DesktopRuntime:
             for task in self._tasks: task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
             try:
+                computer = getattr(self, 'room_computer', None)
+                if computer:
+                    await computer.stop()
                 await self.before_shutdown()
                 self.save_runtime()
                 await self.entity.shutdown()
