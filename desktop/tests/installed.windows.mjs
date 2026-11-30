@@ -155,7 +155,7 @@ try {
   await text(reopened.home.locator('#setup-title'), 'Ready for a life.');
   await reopened.home.getByRole('button', { name: `Open ${name}`, exact: true }).click({ timeout: 15_000 });
   await text(reopened.home.locator('#life-name'), name);
-  await reopened.home.getByRole('button', { name: 'Conversation', exact: true }).click({ timeout: 15_000 });
+  await reopened.home.locator('#living').getByRole('button', { name: 'Conversation', exact: true }).click({ timeout: 15_000 });
   const restoredChat = await panel(reopened.browser, 'conversation');
   await text(restoredChat.locator('.message.person p').filter({ hasText: message }), message);
   await quit(reopened);
