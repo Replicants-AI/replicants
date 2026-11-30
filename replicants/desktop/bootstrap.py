@@ -21,13 +21,13 @@ def main():
             stream.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(prog='replicants-brain')
     parser.add_argument('command', choices=['check', 'library', 'preferences', 'settings', 'pull', 'prepare', 'runtime-stop',
-                                            'birth', 'wake', 'desktop', 'room-reader'])
+                                            'birth', 'wake', 'desktop', 'room-reader', 'room-computer'])
     parser.add_argument('--file')
     parser.add_argument('--model')
     args = parser.parse_args()
-    if args.command == 'room-reader':
+    if args.command in {'room-reader', 'room-computer'}:
         from replicants.desktop.room_sandbox import run
-        run()
+        run(computer=args.command == 'room-computer')
         return
     os.environ['REPLICANTS_BETA'] = '1'
     # Desktop configuration is local and separate from inherited deployment variables.

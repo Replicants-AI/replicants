@@ -129,6 +129,61 @@ async function checkReader() {
   }
 }
 
+function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+async function checkComputer({ hardKill = false } = {}) {
+  const backend = join(install, 'backend', 'replicants-brain.exe');
+  const parentFixture = [
+    "const { spawn } = require('node:child_process');",
+    "const child = spawn(process.argv[1], ['room-computer'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });",
+    'console.log(JSON.stringify({ launcher: child.pid }));',
+    'process.stdin.pipe(child.stdin);',
+    'child.stdout.pipe(process.stdout);',
+  ].join('\n');
+  const io = { stdio: ['pipe', 'pipe', 'ignore'] };
+  const owner = hardKill ? launch(process.execPath, ['-e', parentFixture, backend], io)
+    : launch(backend, ['room-computer'], io);
+  const replies = [];
+  const lines = createInterface({ input: owner.child.stdout });
+  lines.on('line', value => { replies.push(value); });
+  owner.child.stdin.on('error', () => {});
+  const next = async () => JSON.parse(await waitFor('the computer receipt', () => replies.shift()));
+  const request = async value => {
+    owner.child.stdin.write(JSON.stringify(value) + '\n');
+    return next();
+  };
+  try {
+    const launcher = hardKill ? (await next()).launcher : owner.child.pid;
+    const limits = await request({ op: 'limits' });
+    assert.equal(limits.ok, true);
+    assert.equal(limits.disk_bytes, 1000000);
+    assert.deepEqual(limits.job, { processes: 1, memory_bytes: 256 * 1024 * 1024, cpu_seconds: 12, kill_on_close: true });
+    assert.equal(processExists(limits.pid), true);
+    const bytes = Buffer.from(message).toString('base64');
+    const value = await request({ op: 'write', path: 'project/note.txt', bytes });
+    assert.deepEqual(value, { ok: true, files: { 'project/note.txt': bytes } });
+    assert.deepEqual(await request({ op: 'read', path: '../outside', files: value.files }),
+      { ok: false, error: 'invalid_room_path' });
+
+    if (hardKill) process.kill(owner.child.pid, 'SIGKILL');
+    else owner.child.stdin.end();
+    await waitFor('the Room computer worker and launcher to stop', () => {
+      return !processExists(limits.pid) && !processExists(launcher);
+    });
+    if (!hardKill) assert.equal(await owner.done, 0);
+  } finally {
+    lines.close();
+  }
+}
+
 await mkdir(evidence, { recursive: true });
 try {
   const setup = launch(resolve(installer), ['/S', `/D=${install}`], { windowsVerbatimArguments: true });
@@ -144,6 +199,9 @@ try {
   await checkReader();
   report.checks.push('installed AppContainer reader rendered fixture text');
   report.checks.push('installed AppContainer reader extracted a PDF page');
+  await checkComputer();
+  await checkComputer({ hardKill: true });
+  report.checks.push('installed Room computer handled files and stopped on quit and parent kill');
 
   const fixture = launch(resolve(python), [resolve(import.meta.dirname, '../../scripts/beta_mock_ollama.py')]);
   const ollama = 'http://127.0.0.1:11435';

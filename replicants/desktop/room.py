@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import deque
+from contextlib import suppress
 from html.parser import HTMLParser
 import ipaddress
 import json
@@ -152,11 +153,12 @@ class Readable(HTMLParser):
 
 class ReaderProcess:
     """JSON-lines channel to a container established by trusted host deployment."""
-    def __init__(self, command, *, startup_timeout=120, request_timeout=35):
+    def __init__(self, command, *, startup_timeout=120, request_timeout=35, accept_failure=False):
         if not isinstance(command, list) or not command or not all(isinstance(x, str) for x in command):
             raise RoomError('invalid_room_transport')
         self.command, self.process = command, None
         self.startup_timeout, self.request_timeout = startup_timeout, request_timeout
+        self.accept_failure = accept_failure
 
     async def request(self, payload):
         if self.process is not None and self.process.returncode is not None:
@@ -165,17 +167,25 @@ class ReaderProcess:
         if starting and payload.get('op') == 'scroll':
             raise RoomError('room_browser_restarted')
         if starting:
-            self.process = await asyncio.create_subprocess_exec(*self.command,
+            launch = asyncio.create_task(asyncio.create_subprocess_exec(*self.command,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, limit=2_000_000,
-                creationflags=0x08000000 if os.name == 'nt' else 0)
+                creationflags=0x08000000 if os.name == 'nt' else 0))
+            try:
+                self.process = await asyncio.shield(launch)
+            except asyncio.CancelledError:
+                with suppress(OSError):
+                    self.process = await launch
+                    await self.close()
+                raise
         try:
             self.process.stdin.write((json.dumps(payload) + '\n').encode())
             await self.process.stdin.drain()
             line = await asyncio.wait_for(self.process.stdout.readline(), self.startup_timeout if starting else self.request_timeout)
             if not line: raise RoomError('room_browser_disconnected')
             response = json.loads(line)
-            if not isinstance(response, dict) or not response.get('ok'): raise RoomError('room_browser_error')
+            if not isinstance(response, dict) or (not response.get('ok') and not self.accept_failure):
+                raise RoomError('room_browser_error')
             return response
         except (OSError, ValueError, asyncio.TimeoutError) as exc:
             await self.close()
@@ -187,10 +197,10 @@ class ReaderProcess:
             process.stdin.close()
             try: await asyncio.wait_for(process.wait(), 2)
             except asyncio.TimeoutError:
-                process.terminate()
+                with suppress(ProcessLookupError): process.terminate()
                 try: await asyncio.wait_for(process.wait(), 3)
                 except asyncio.TimeoutError:
-                    process.kill()
+                    with suppress(ProcessLookupError): process.kill()
                     await process.wait()
 
 

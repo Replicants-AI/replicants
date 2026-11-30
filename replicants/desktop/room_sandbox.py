@@ -17,6 +17,8 @@ import threading
 import uuid
 
 from replicants.desktop.room import ReaderProcess, RoomError
+from replicants.desktop.room_computer import CPU_SECONDS, MEMORY_BYTES, WALL_SECONDS
+from replicants.desktop.room_disk import PACKET_BYTES
 from replicants.desktop.room_pdf import MAX_REQUEST_BYTES
 
 
@@ -73,6 +75,7 @@ def _api():
         (kernel, 'CreateFileW', w.HANDLE, [w.LPCWSTR, w.DWORD, w.DWORD, c.POINTER(SecurityAttributes), w.DWORD, w.DWORD, w.HANDLE]),
         (kernel, 'CreateJobObjectW', w.HANDLE, [c.c_void_p, w.LPCWSTR]),
         (kernel, 'SetInformationJobObject', w.BOOL, [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]),
+        (kernel, 'QueryInformationJobObject', w.BOOL, [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]),
         (kernel, 'AssignProcessToJobObject', w.BOOL, [w.HANDLE, w.HANDLE]),
         (kernel, 'TerminateJobObject', w.BOOL, [w.HANDLE, w.UINT]),
         (kernel, 'WaitForSingleObject', w.DWORD, [w.HANDLE, w.DWORD]),
@@ -97,8 +100,9 @@ def _api():
 
 
 class WindowsReader:
-    def __init__(self, executable: Path):
+    def __init__(self, executable: Path, *, computer=False):
         self.executable = executable.resolve()
+        self.computer = computer
         if os.name != 'nt' or self.executable.name != 'replicants-room-reader.exe' or self.executable.parent.name != 'reader':
             raise RoomError('room_sandbox_unavailable')
         self.kernel, self.user, self.security, self.ole = _api()
@@ -171,7 +175,10 @@ class WindowsReader:
             self.check(self.job)
             limits = ExtendedLimits()
             limits.basic.flags, limits.basic.processes = 0x2000 | 0x100 | 0x8, 1
-            limits.process_memory = 256 * 1024 * 1024
+            limits.process_memory = MEMORY_BYTES
+            if self.computer:
+                limits.basic.flags |= 0x2  # JOB_OBJECT_LIMIT_PROCESS_TIME, in 100 ns units.
+                limits.basic.process_time = CPU_SECONDS * 10_000_000
             self.check(kernel.SetInformationJobObject(self.job, 9, c.byref(limits), c.sizeof(limits)))
             # Job assignment is atomic with creation. A launcher exit cannot leave
             # a reader alive between CreateProcess and a later assignment call.
@@ -187,7 +194,10 @@ class WindowsReader:
                 'USERPROFILE': str(folder), 'LOCALAPPDATA': str(local_base), 'APPDATA': str(folder),
                 'TEMP': str(temporary), 'TMP': str(temporary)}
             block = c.create_unicode_buffer('\0'.join(k + '=' + v for k, v in sorted(environment.items())) + '\0\0')
-            command = c.create_unicode_buffer(subprocess.list2cmdline([str(self.executable)]))
+            arguments = [str(self.executable)]
+            if self.computer:
+                arguments.append('--computer')
+            command = c.create_unicode_buffer(subprocess.list2cmdline(arguments))
             self.check(kernel.CreateProcessW(str(self.executable), command, None, None, True,
                 0x08000000 | 0x00080000 | 0x00000400, block, str(folder), c.byref(info), c.byref(process)))
             self.process = process.process
@@ -213,7 +223,14 @@ class WindowsReader:
         if not line or len(line) > 2_000_000 or not line.endswith(b'\n'):
             raise RoomError('room_browser_disconnected')
         response = json.loads(line)
-        if not isinstance(response, dict) or not response.get('ok'): raise RoomError('room_browser_error')
+        if not isinstance(response, dict) or (not response.get('ok') and not self.computer):
+            raise RoomError('room_browser_error')
+        if self.computer and payload.get('op') == 'limits' and response.get('ok'):
+            limits = ExtendedLimits()
+            self.check(self.kernel.QueryInformationJobObject(self.job, 9, c.byref(limits), c.sizeof(limits), None))
+            response['job'] = {'processes': limits.basic.processes, 'memory_bytes': limits.process_memory,
+                               'cpu_seconds': limits.basic.process_time / 10_000_000,
+                               'kill_on_close': bool(limits.basic.flags & 0x2000)}
         return response
 
     def stop(self):
@@ -236,16 +253,19 @@ class WindowsReader:
             self.user.DeleteAppContainerProfile(self.moniker)
             self.moniker = ''
 
-def packaged_reader():
+def packaged_reader(*, computer=False):
     if os.name != 'nt' or not getattr(sys, 'frozen', False): return None
     path = Path(sys.executable).parent / 'reader' / 'replicants-room-reader.exe'
-    return ReaderProcess([sys.executable, 'room-reader'], startup_timeout=20, request_timeout=10) if path.is_file() else None
+    if not path.is_file(): return None
+    command = 'room-computer' if computer else 'room-reader'
+    return ReaderProcess([sys.executable, command], startup_timeout=WALL_SECONDS if computer else 20,
+                         request_timeout=WALL_SECONDS, accept_failure=computer)
 
 
-def run():
+def run(*, computer=False):
     """Trusted launcher; its job handle supervises the sandboxed renderer."""
     path = Path(sys.executable).parent / 'reader' / 'replicants-room-reader.exe'
-    reader = WindowsReader(path)
+    reader = WindowsReader(path, computer=computer)
     parent = reader.kernel.OpenProcess(0x00100000, False, os.getppid())
     reader.check(parent)
     def watch_parent():
@@ -255,12 +275,13 @@ def run():
         os._exit(0)
     threading.Thread(target=watch_parent, daemon=True).start()
     try:
-        while line := sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1):
-            if len(line) > MAX_REQUEST_BYTES or not line.endswith(b'\n'): break
+        limit = PACKET_BYTES if computer else MAX_REQUEST_BYTES
+        while line := sys.stdin.buffer.readline(limit + 1):
+            if len(line) > limit or not line.endswith(b'\n'): break
             try:
                 payload = json.loads(line)
                 if not isinstance(payload, dict): raise ValueError('invalid_reader_message')
-                if payload.get('op') != 'pdf' and len(line) > 262144:
+                if not computer and payload.get('op') != 'pdf' and len(line) > 262144:
                     raise ValueError('invalid_reader_message')
                 response = reader.exchange(payload)
             except (OSError, ValueError, subprocess.SubprocessError):
