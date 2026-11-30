@@ -10,6 +10,10 @@ on:
         description: Build and verify an unsigned installer for a draft release
         type: boolean
         default: false
+      draft_source_run:
+        description: Attach the installer from this successful run ID to its existing draft
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -17,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   package:
-    if: ${{ !inputs.python_only }}
+    if: ${{ !inputs.python_only && inputs.draft_source_run == '' }}
     runs-on: windows-latest
     timeout-minutes: 75
     env:
@@ -161,8 +165,76 @@ jobs:
             ${{ runner.temp }}/replicants-beta-evidence/
             beta-evidence/
             python-results.xml
+  attach-draft:
+    if: ${{ inputs.draft_source_run != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Identify the accepted build
+        id: build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.draft_source_run }}
+        run: |
+          if ($env:BUILD_RUN -notmatch '^[0-9]+$') { throw 'Expected a Windows beta run ID.' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.path -cne '.github/workflows/windows-beta.yml' -or
+              $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success' -or
+              $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
+              $run.head_branch -cne $env:GITHUB_REF_NAME -or $run.head_sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'Expected a successful Windows beta build on this repository and branch.'
+          }
+          "sha=$($run.head_sha)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: replicants-windows-beta-${{ steps.build.outputs.sha }}
+          run-id: ${{ inputs.draft_source_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/draft-artifact
+      - name: Verify provenance and attach to the existing draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP 'draft-artifact'
+          $installer = @(Get-ChildItem -LiteralPath $artifact -Recurse -File -Filter '*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one Replicants Windows installer.' }
+          $installer = $installer[0]
+          $version = [regex]::Match($installer.Name, '^Replicants_([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-z.-]+)?)_x64-setup\.exe$')
+          if (!$version.Success) { throw 'Expected a versioned Replicants Windows installer.' }
+          $tag = 'v' + $version.Groups[1].Value
+          $provenance = @{}
+          foreach ($name in 'source-commit.txt', 'signatures.json', 'checksums.json', 'installed-acceptance.json') {
+            $record = @(Get-ChildItem -LiteralPath $artifact -Recurse -File -Filter $name)
+            if ($record.Count -ne 1) { throw "Expected one $name in the accepted build." }
+            $provenance[$name] = Get-Content -LiteralPath $record[0].FullName -Raw
+          }
+          $signature = $provenance['signatures.json'] | ConvertFrom-Json
+          $checksums = $provenance['checksums.json'] | ConvertFrom-Json
+          $acceptance = $provenance['installed-acceptance.json'] | ConvertFrom-Json
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+          if ($provenance['source-commit.txt'].Trim() -cne $env:BUILD_SHA -or
+              $signature.File -cne $installer.Name -or $signature.Status -cne 'NotSigned' -or
+              $checksums.File -cne $installer.Name -or $checksums.Hash -cne $hash -or
+              $acceptance.error -or $acceptance.release_url -cne "https://github.com/$env:GITHUB_REPOSITORY/releases" -or
+              $acceptance.checks -notcontains 'reopened life and saved conversation') {
+            throw 'The unsigned installer and installed acceptance evidence must match the source run.'
+          }
+          $draft = gh release view $tag -R $env:GITHUB_REPOSITORY --json isDraft,targetCommitish,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$draft.isDraft -or $draft.targetCommitish -cne $env:BUILD_SHA) {
+            throw 'An existing draft must target the accepted build revision.'
+          }
+          if ($draft.assets.name -contains $installer.Name) { throw 'The draft already contains this installer.' }
+          gh release upload $tag -R $env:GITHUB_REPOSITORY $installer.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "$($installer.Name) SHA-256 $hash"
   python-regression:
-    if: ${{ inputs.python_only }}
+    if: ${{ inputs.python_only && inputs.draft_source_run == '' }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
